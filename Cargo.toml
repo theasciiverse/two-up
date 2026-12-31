@@ -1,0 +1,26 @@
+[package]
+name = "two-up"
+version = "0.1.0"
+edition = "2024"
+description = "The Australian penny-tossing game two-up, played for matchsticks in the terminal"
+license = "MIT"
+publish = false
+
+[dependencies]
+crossterm = "0.29"
+env_logger = "0.11"
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+# ALSA loaded at run time, and signals.
+libc = "0.2"
+signal-hook = "0.3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
