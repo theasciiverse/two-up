@@ -1,0 +1,151 @@
+# Builds Two-up for the Asciiverse catalog: one archive per target, named
+# two-up-<target>.tar.gz (Linux, macOS) or .zip (Windows), plus a
+# SHA256SUMS file, attached to a GitHub release (hub/catalog/SCHEMA.md,
+# release.source = "github").
+#
+# Tags look like v1.0.0. Rust is pinned. Linux builds are made on
+# Ubuntu 22.04 and need glibc 2.35. Not musl: a static program cannot load the
+# system's ALSA library, so it would be silent. Every build is played by
+# asciiverse/start-check.py on its own system first, and on Linux by a longer script.
+# Started by hand without a tag it builds and checks a branch and releases nothing.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "existing tag to build and release (empty: only check this branch)"
+        required: false
+        default: ""
+
+env:
+  ID: two-up
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+  RUST: "1.93.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST" --profile minimal -c clippy -c rustfmt
+          rustup default "$RUST"
+          rustup target add ${{ matrix.target }}
+          flags="--remap-path-prefix=$HOME=/build"
+          if [ "${{ runner.os }}" = Windows ]; then
+            flags="$flags"$'\x1f'"-Ctarget-feature=+crt-static"
+          fi
+          export CARGO_ENCODED_RUSTFLAGS="$flags"
+          cargo build --release --locked --target ${{ matrix.target }}
+          cargo test --release --locked --target ${{ matrix.target }}
+          cargo clippy --release --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+          cargo fmt --check
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          cp README.md LICENSE stage/
+          python asciiverse/licenses.py ${{ matrix.target }} stage/LICENSES-DEPENDENCIES.txt
+          b=target/${{ matrix.target }}/release/$ID
+          if [ "${{ runner.os }}" = Windows ]; then
+            cp $b.exe stage/
+            (cd stage && 7z a -tzip "../dist/$ID-${{ matrix.target }}.zip" .)
+          else
+            cp $b stage/
+            file stage/$ID
+            if [ "${{ runner.os }}" = Linux ]; then
+              ldd stage/$ID
+              if ldd stage/$ID | grep -q asound; then exit 1; fi
+              # The sound library must load when it is there, as it is for players.
+              sudo apt-get update -q && sudo apt-get install -qy libasound2
+              LOG_LEVEL=debug timeout 5 script -qec "stage/$ID --mute 2>sound.log" /dev/null >/dev/null || true
+              cat sound.log
+              grep -Eq "sound device open|no sound:" sound.log
+              if grep -Eqi "libasound|ALSA library|symbol" sound.log; then exit 1; fi
+            else
+              otool -L stage/$ID
+            fi
+            tar -czf "dist/$ID-${{ matrix.target }}.tar.gz" -C stage .
+          fi
+          ls -la dist stage
+
+      - name: Play it
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip install --quiet pyte ${{ runner.os == 'Windows' && 'pywinpty' || 'ptyprocess' }}
+          python asciiverse/start-check.py stage/$ID${{ runner.os == 'Windows' && '.exe' || '' }}
+          if [ "${{ runner.os }}" = Linux ]; then python tools/try.py stage/$ID; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: [build]
+    if: inputs.tag || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # What players read about this version in av and on the site: a line
+          # or two in asciiverse/news/<tag>.md, on the tag or the default branch.
+          # None there, no release: write it, push it and run this job again.
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            news="asciiverse/news/$TAG.md"
+            api="repos/$GITHUB_REPOSITORY/contents/${news//+/%2B}"
+            raw="Accept: application/vnd.github.raw+json"
+            gh api -H "$raw" "$api?ref=${TAG//+/%2B}" > news.md 2>/dev/null \
+              || gh api -H "$raw" "$api" > news.md 2>/dev/null || : > news.md
+            if ! grep -q '[^[:space:]]' news.md; then
+              echo "::error::No news for players yet: write $news"
+              exit 1
+            fi
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Two-up $TAG" \
+                 --notes-file news.md
+          gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber

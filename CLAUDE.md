@@ -1,7 +1,7 @@
 # Two-up
 
 Our own small game for Asciiverse (id `two-up`, kind `game`), first version
-2026-12-31. Rust, Crossterm only. Local repo, no remote yet.
+2026-12-31. Rust, Crossterm only. Public at github.com/theasciiverse/two-up.
 
 - `game.rs` rules, `app.rs` flow, keys and text on screen, `scene.rs` picture,
   `paint.rs` canvas to cells, `sound.rs` clips made from sines, `texts.rs`.
@@ -15,5 +15,8 @@ Our own small game for Asciiverse (id `two-up`, kind `game`), first version
   80x24` and look at the pictures. Builds need `TMPDIR` on disk on rover.
 - `--still 100x30 KEYS` prints one picture: `_` is Space, `<` `>` arrows, a
   digit waits that many half seconds.
-- Open: David's play-through, preview cast, release workflow (Linux builds on
-  glibc, not musl, or there is no sound), who goes public and when.
+- Release: news in `asciiverse/news/<tag>.md`, push tag `vX.Y.Z`, then the smoke
+  workflow with `-f tag=...`. `asciiverse/start-check.py` runs on every system.
+  Linux builds are glibc, not musl, or there is no sound.
+- Preview: `asciiverse/record-preview.sh target/release/two-up`.
+- David played it on 2026-12-31 and said it can go up.

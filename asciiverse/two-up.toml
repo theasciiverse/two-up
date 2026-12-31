@@ -33,7 +33,7 @@ system_deps = ["libasound2"]
 
 [media]
 cast = "asciiverse/two-up.cast"
-thumbnail_at = 10.0
+thumbnail_at = 2.0
 
 [release]
 source = "github"
